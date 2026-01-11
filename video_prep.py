@@ -1,57 +1,62 @@
 import yt_dlp
-import ffmpeg
 import os
+import re
 
-def baixar_video(url, output_path="original.mp4"):
-    print(f"Baixando vídeo: {url}...")
-    ydl_opts = {
-        'format': 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best',
-        'outtmpl': output_path,
-        'quiet': True
-    }
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        return output_path, info['upload_date']
+def limpar_nome_arquivo(nome):
+    """Remove caracteres inválidos para nomes de arquivo."""
+    s = re.sub(r'[\\/*?:"<>|]', "", nome)
+    return s.strip().replace(" ", "_")
 
-def dividir_grade_4x4(input_video, output_folder):
-    """
-    Assume que o vídeo é uma grade 2x2. Divide em 4 quadrantes.
-    """
+def baixar_video_bruto(url, output_folder="videos_brutos"):
     if not os.path.exists(output_folder):
         os.makedirs(output_folder)
-
-    # Obter resolução
-    probe = ffmpeg.probe(input_video)
-    video_stream = next((stream for stream in probe['streams'] if stream['codec_type'] == 'video'), None)
-    width = int(video_stream['width'])
-    height = int(video_stream['height'])
+        
+    print(f"Iniciando download... (Modo Flexível + Cookies Chrome)")
     
-    half_w = width // 2
-    half_h = height // 2
-
-    # Coordenadas (w, h, x, y)
-    quadrantes = [
-        (half_w, half_h, 0, 0, "cam1"),      # Top-Left
-        (half_w, half_h, half_w, 0, "cam2"), # Top-Right
-        (half_w, half_h, 0, half_h, "cam3"), # Bottom-Left
-        (half_w, half_h, half_w, half_h, "cam4") # Bottom-Right
-    ]
-
-    output_files = []
+    # Configuração atualizada para aceitar qualquer formato de entrada
+    # e converter para mp4 no final.
+    ydl_opts = {
+        # Tenta baixar video e audio separados de qualquer formato (webm, mkv, mp4)
+        # Se falhar, baixa o melhor combinado.
+        'format': 'bestvideo+bestaudio/best',
+        
+        # FORÇA o arquivo final a ser MP4 (o yt-dlp vai usar o ffmpeg para converter se precisar)
+        'merge_output_format': 'mp4',
+        
+        # Template do nome do arquivo
+        'outtmpl': os.path.join(output_folder, '%(upload_date)s_%(title)s.%(ext)s'),
+        
+        # Configurações gerais
+        'quiet': False,
+        'no_warnings': True,
+        
+        # Autenticação (Mantida)
+        'cookiesfrombrowser': ('chrome',), 
+    }
     
-    print("Dividindo vídeo em 4 quadrantes (isso pode demorar)...")
-    for w, h, x, y, suffix in quadrantes:
-        out_name = os.path.join(output_folder, f"split_{suffix}.mp4")
-        (
-            ffmpeg
-            .input(input_video)
-            .filter('crop', w, h, x, y)
-            .output(out_name, vcodec='libx264', preset='fast', crf=23, acodec='copy')
-            .overwrite_output()
-            .run(quiet=True)
-        )
-        output_files.append(out_name)
-    
-    # Remove o original para economizar espaço
-    os.remove(input_video)
-    return output_files
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            # Extrair informações primeiro
+            print("Extraindo informações do vídeo...")
+            info_dict = ydl.extract_info(url, download=True)
+            
+            # Recupera metadados
+            video_title = info_dict.get('title', 'video')
+            upload_date = info_dict.get('upload_date', '00000000')
+            
+            # O yt-dlp pode mudar a extensão durante o merge, então não confiamos 
+            # cegamente no nome gerado antes do download.
+            # Vamos buscar o arquivo gerado pelo prepare_filename mas garantir a extensão mp4
+            filename_template = ydl.prepare_filename(info_dict)
+            base_filename = os.path.splitext(filename_template)[0]
+            final_filename = base_filename + ".mp4"
+
+            print(f"Download e conversão concluídos: {final_filename}")
+            return final_filename, upload_date
+
+    except Exception as e:
+        print(f"\nERRO: {e}")
+        # Fallback de diagnóstico
+        if "cookie" in str(e).lower():
+            print("Parece ser erro de login. Verifique se o Chrome está aberto e logado.")
+        raise e
